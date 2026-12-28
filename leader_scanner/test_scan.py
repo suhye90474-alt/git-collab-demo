@@ -199,3 +199,51 @@ def test_build_theme_json_groups_and_orders():
     assert out["반도체 장비"] == ["A"]
     assert sorted(out["기타"]) == ["B", "E"]
     assert list(out)[0] == "기타"            # 거래대금 합계(950) 순
+
+
+# ---------------------------------------------------------------- KRX 로그인
+def _fake_krx(monkeypatch, code, msg="", counter=None):
+    """pykrx 의 requests 호출을 가짜로 바꿔 KRX 응답 코드를 흉내낸다."""
+    import requests
+    pytest = __import__("pytest")
+    pytest.importorskip("pykrx")
+
+    class Resp:
+        def json(self):
+            return {"_error_code": code, "_error_message": msg}
+
+    def post(self, url, **kw):
+        if counter is not None:
+            counter.append(url)
+        return Resp()
+
+    monkeypatch.setattr(requests.Session, "get", lambda self, *a, **k: Resp())
+    monkeypatch.setattr(requests.Session, "post", post)
+
+
+def test_krx_login_failure_reports_code_and_tries_once(monkeypatch, capsys):
+    import scan
+    posts = []
+    _fake_krx(monkeypatch, "CD003", "아이디 또는 비밀번호 오류", posts)
+    assert scan.krx_login("shykim", "secret!") is False
+    out = capsys.readouterr().out
+    assert "CD003" in out and "shykim" in out and "7자" in out and "secret!" not in out
+    assert len(posts) == 1                      # 재시도 없음
+
+
+def test_krx_login_success_installs_session(monkeypatch):
+    import scan
+    _fake_krx(monkeypatch, "CD001")
+    assert scan.krx_login("shykim", "pw") is True
+    from pykrx.website.comm import auth
+    assert auth.get_auth_session() is not None
+
+
+def test_ensure_krx_login_exits_on_failure(monkeypatch):
+    import pytest
+    import scan
+    _fake_krx(monkeypatch, "CD003", "x")
+    monkeypatch.setenv("KRX_ID", "a")
+    monkeypatch.setenv("KRX_PW", "b")
+    with pytest.raises(SystemExit):
+        scan.ensure_krx_login()
