@@ -1,2 +1,2 @@
-pykrx>=1.0.45
+finance-datareader>=0.9.210
 pandas>=2.0

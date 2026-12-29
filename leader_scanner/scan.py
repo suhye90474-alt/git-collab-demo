@@ -10,9 +10,6 @@
        python scan.py --date 2026-10-14 --min-value 1000
 """
 import argparse
-import contextlib
-import getpass
-import io
 import json
 import os
 import sys
@@ -177,105 +174,9 @@ def group_summary(df: pd.DataFrame) -> pd.DataFrame:
 
 # ---------------------------------------------------------------- data access
 def _stock():
-    """pykrx 를 불러온다.
-
-    pykrx 는 import 할 때 환경변수로 KRX 로그인을 시도하고, 실패하면 데이터를 요청할 때마다
-    다시 로그인을 시도한다(실패가 반복되면 계정이 잠길 수 있음). 그래서 import 하는 동안만
-    환경변수를 가려 자동 로그인을 막고, 로그인은 ensure_krx_login() 에서 한 번만 한다.
-    """
-    saved = {k: os.environ.pop(k) for k in ("KRX_ID", "KRX_PW") if k in os.environ}
-    try:
-        with contextlib.redirect_stdout(io.StringIO()):
-            from pykrx import stock
-    except ImportError:
-        sys.exit("pykrx가 없습니다:  pip install -r requirements.txt")
-    finally:
-        os.environ.update(saved)
-    return stock
-
-
-_LOGIN_HELP = {
-    "CD010": "KRX 비밀번호 변경이 필요한 계정입니다. 웹사이트에서 비밀번호를 변경한 뒤 다시 저장하세요.",
-}
-
-
-def krx_login(login_id: str, login_pw: str) -> bool:
-    """KRX 로그인을 정확히 1번 시도하고, 성공하면 pykrx 가 그 세션을 쓰게 한다.
-
-    실패하면 KRX 가 돌려준 오류코드/메시지를 보여주고 False 를 돌려준다(재시도하지 않음).
-    """
-    try:
-        from pykrx.website.comm import auth
-    except ImportError:
-        return True        # 로그인이 필요 없는 구버전 pykrx
-    info = {}
-    orig = auth.login_krx
-
-    def capture(lid, lpw, session=None):
-        import requests
-        session = session or requests.Session()
-        auth.warmup_krx_session(session)
-        payload = {"mbrNm": "", "telNo": "", "di": "", "certType": "", "mbrId": lid, "pw": lpw}
-        headers = {"User-Agent": auth.USER_AGENT, "Referer": auth.LOGIN_PAGE}
-        data = session.post(auth.LOGIN_URL, data=payload, headers=headers, timeout=15).json()
-        if data.get("_error_code") == "CD011":     # 중복 로그인: 기존 세션을 끊고 진행
-            payload["skipDup"] = "Y"
-            data = session.post(auth.LOGIN_URL, data=payload, headers=headers, timeout=15).json()
-        info["code"] = data.get("_error_code", "")
-        info["msg"] = data.get("_error_message", "")
-        return info["code"] == "CD001"
-
-    auth.login_krx = capture
-    try:
-        ks = auth.KRXSession()
-        ok = ks.refresh(login_id, login_pw)
-    except Exception as e:                          # 네트워크 오류 등
-        info.setdefault("code", type(e).__name__)
-        info.setdefault("msg", str(e))
-        ok = False
-    finally:
-        auth.login_krx = orig
-    if ok:
-        auth.set_auth_session(ks)
-        return True
-
-    print("\n[KRX 로그인 실패]")
-    print(f"  아이디: {login_id}   비밀번호 길이: {len(login_pw)}자")
-    print(f"  KRX 응답: {info.get('code') or '(없음)'} {info.get('msg') or ''}".rstrip())
-    if info.get("code") in _LOGIN_HELP:
-        print("  " + _LOGIN_HELP[info["code"]])
-    print("""
-확인해 보세요.
-  1) 브라우저에서 https://data.krx.co.kr 에 같은 아이디/비밀번호로 로그인이 되는지
-  2) 안 되면 비밀번호 재설정, 되면 setup_krx_env.bat 로 비밀번호를 다시 저장
-     (비밀번호 길이가 실제와 다르면 입력이 잘못 저장된 것입니다)
-  3) 로그인에 여러 번 실패하면 KRX 가 계정을 잠글 수 있습니다. 웹에서 로그인이 풀릴 때까지
-     이 프로그램을 다시 돌리지 마세요.""")
-    return False
-
-
-def ensure_krx_login(args=None):
-    """KRX 는 2026-12-25 부터 통계 조회에 로그인이 필요 없다. 기본은 로그인 없이 조회.
-
-    pykrx 는 환경변수(KRX_ID/KRX_PW)가 있으면 데이터를 요청할 때마다 로그인을 시도하므로,
-    로그인을 쓰지 않을 때는 이 프로세스에서 환경변수를 지운다(저장된 값 자체는 그대로).
-    구버전 KRX 사이트 등에서 로그인이 필요하면 --login 으로 실행.
-    """
-    if not getattr(args, "login", False):
-        os.environ.pop("KRX_ID", None)
-        os.environ.pop("KRX_PW", None)
-        return
-    login_id, login_pw = os.getenv("KRX_ID"), os.getenv("KRX_PW")
-    if not (login_id and login_pw):
-        print("KRX 로그인이 필요합니다 (data.krx.co.kr 계정).")
-        if not sys.stdin.isatty():
-            sys.exit("환경변수 KRX_ID, KRX_PW 를 설정하세요.")
-        login_id = input("KRX 아이디: ").strip()
-        login_pw = getpass.getpass("KRX 비밀번호(입력 내용은 화면에 안 보임): ")
-    os.environ["KRX_ID"], os.environ["KRX_PW"] = login_id, login_pw   # 세션 만료 시 재로그인용
-    if not krx_login(login_id, login_pw):
-        sys.exit(1)
-    print("KRX 로그인 완료")
+    """KRX 통계를 로그인 없이 직접 조회하는 어댑터 (krx_direct.py)."""
+    from krx_direct import KrxDirect
+    return KrxDirect()
 
 
 def fetch_sectors(stock, base: str) -> pd.Series:
@@ -292,7 +193,6 @@ def fetch_sectors(stock, base: str) -> pd.Series:
 def export_themes(args):
     """거래대금 상위 N종목(코스피+코스닥)을 업종/테마로 묶어 JSON 파일로 저장."""
     stock = _stock()
-    ensure_krx_login(args)
     days = trading_days(stock, args.date, 5)
     base = days[-1]
     parts = []
@@ -330,7 +230,6 @@ def trading_days(stock, end: str, n: int) -> list:
 
 def run(args) -> pd.DataFrame:
     stock = _stock()
-    ensure_krx_login(args)
     end = args.date
     days = trading_days(stock, end, args.days + 25)
     if len(days) < args.days + 1:
@@ -405,8 +304,6 @@ def main():
     p.add_argument("--min-hits", type=int, default=3, help="3조건 충족 종목이 이보다 적으면 기준을 단계적으로 완화")
     p.add_argument("--build-themes", type=int, nargs="?", const=200, metavar="N",
                    help="분석 대신 거래대금 상위 N(기본 200)종목을 업종/테마로 묶어 JSON 으로 저장")
-    p.add_argument("--login", action="store_true",
-                   help="KRX 로그인 후 조회 (2026-12-25 이후 통계는 로그인 불필요라 기본은 로그인 안 함)")
     p.add_argument("--all", action="store_true", help="3조건 모두 충족하지 않는 종목도 출력")
     p.add_argument("--out", help="CSV 저장 경로 (기본: leaders_YYYYMMDD.csv)")
     args = p.parse_args()
@@ -426,7 +323,7 @@ def main():
         df = run(args)
     except (ValueError, KeyError) as e:     # KRX 가 JSON 대신 안내/차단 페이지를 돌려준 경우 등
         sys.exit(f"""\nKRX 데이터를 가져오지 못했습니다: {type(e).__name__}: {e}
-- pykrx 를 최신으로 올린 뒤 다시 시도하세요:  pip install -U pykrx
+- finance-datareader 를 최신으로 올린 뒤 다시 시도하세요:  pip install -U finance-datareader
 - 짧은 시간에 많이 조회하면 KRX 가 IP 를 하루 동안 막을 수 있습니다. 하루 뒤 다시 해 보세요.
 - 계속 안 되면 이 오류 메시지를 알려 주세요.""")
     df["대장"] = df["대장"].map({True: "★", False: ""})

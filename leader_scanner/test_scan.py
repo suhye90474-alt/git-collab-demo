@@ -132,7 +132,6 @@ def test_run_end_to_end_with_fake_krx(monkeypatch):
     import argparse
     import scan
     monkeypatch.setattr(scan, "_stock", lambda: _FakeStock())
-    monkeypatch.setattr(scan, "ensure_krx_login", lambda *a: None)
     args = argparse.Namespace(date="20261014", days=5, min_value=500, top=30, surge_days=20,
                               vol_mult=3.0, body_pct=10.0, auto=True, min_hits=1)
     df = scan.run(args)
@@ -203,61 +202,62 @@ def test_build_theme_json_groups_and_orders():
     assert list(out)[0] == "기타"            # 거래대금 합계(950) 순
 
 
-# ---------------------------------------------------------------- KRX 로그인
-def _fake_krx(monkeypatch, code, msg="", counter=None):
-    """pykrx 의 requests 호출을 가짜로 바꿔 KRX 응답 코드를 흉내낸다."""
-    import requests
-    pytest = __import__("pytest")
-    pytest.importorskip("pykrx")
-
-    class Resp:
-        def json(self):
-            return {"_error_code": code, "_error_message": msg}
-
-    def post(self, url, **kw):
-        if counter is not None:
-            counter.append(url)
-        return Resp()
-
-    monkeypatch.setattr(requests.Session, "get", lambda self, *a, **k: Resp())
-    monkeypatch.setattr(requests.Session, "post", post)
+# ---------------------------------------------------------------- KRX 직접 조회 어댑터
+class _FakeFdr:
+    def DataReader(self, symbol, start, end):
+        idx = pd.bdate_range("2026-12-01", "2026-12-28")
+        return pd.DataFrame({"Open": 1.0, "High": 2.0, "Low": 0.5, "Close": range(len(idx)),
+                             "Volume": 10, "Amount": 100}, index=idx).loc[start:end]
 
 
-def test_krx_login_failure_reports_code_and_tries_once(monkeypatch, capsys):
-    import scan
-    posts = []
-    _fake_krx(monkeypatch, "CD003", "아이디 또는 비밀번호 오류", posts)
-    assert scan.krx_login("shykim", "secret!") is False
-    out = capsys.readouterr().out
-    assert "CD003" in out and "shykim" in out and "7자" in out and "secret!" not in out
-    assert len(posts) == 1                      # 재시도 없음
+def _krx_direct():
+    from krx_direct import KrxDirect
+    k = KrxDirect.__new__(KrxDirect)
+    k._fdr, k._names, k._snap = _FakeFdr(), {}, {}
+    rows = [
+        {"ISU_SRT_CD": "000001", "ISU_ABBRV": "에코프로", "MKT_NM": "KOSDAQ", "TDD_OPNPRC": "90,000",
+         "TDD_HGPRC": "99,000", "TDD_LWPRC": "89,000", "TDD_CLSPRC": "95,000", "ACC_TRDVOL": "1,000",
+         "ACC_TRDVAL": "123,400,000,000", "FLUC_RT": "7.31"},
+        {"ISU_SRT_CD": "000002", "ISU_ABBRV": "삼성전기", "MKT_NM": "KOSPI", "TDD_OPNPRC": "1",
+         "TDD_HGPRC": "1", "TDD_LWPRC": "1", "TDD_CLSPRC": "1", "ACC_TRDVOL": "1",
+         "ACC_TRDVAL": "5", "FLUC_RT": "-1.50"},
+    ]
+
+    def fake_json(data):
+        if data["bld"].endswith("MDCSTAT01501"):
+            return {"OutBlock_1": rows}
+        return {"block1": [{"ISU_SRT_CD": "000001", "IDX_IND_NM": "화학"}]}
+
+    k._json = fake_json
+    return k
 
 
-def test_krx_login_success_installs_session(monkeypatch):
-    import scan
-    _fake_krx(monkeypatch, "CD001")
-    assert scan.krx_login("shykim", "pw") is True
-    from pykrx.website.comm import auth
-    assert auth.get_auth_session() is not None
+def test_krx_direct_snapshot_parses_numbers_and_splits_markets():
+    k = _krx_direct()
+    kq = k.get_market_ohlcv_by_ticker("20261228", "KOSDAQ")
+    assert list(kq.index) == ["000001"]
+    r = kq.loc["000001"]
+    assert r["종가"] == 95000 and r["거래대금"] == 123_400_000_000 and r["등락률"] == 7.31
+    assert k.get_market_ticker_name("000001") == "에코프로"
+    assert list(k.get_market_ohlcv_by_ticker("20261228", "KOSPI").index) == ["000002"]
 
 
-def test_ensure_krx_login_exits_on_failure(monkeypatch):
+def test_krx_direct_snapshot_cached_and_empty_raises():
     import pytest
-    import scan
-    _fake_krx(monkeypatch, "CD003", "x")
-    monkeypatch.setenv("KRX_ID", "a")
-    monkeypatch.setenv("KRX_PW", "b")
-    import argparse
-    with pytest.raises(SystemExit):
-        scan.ensure_krx_login(argparse.Namespace(login=True))
+    k = _krx_direct()
+    k.get_market_ohlcv_by_ticker("20261228", "KOSPI")
+    k.get_market_ohlcv_by_ticker("20261228", "KOSDAQ")
+    assert len(k._snap) == 1                       # 같은 날짜는 한 번만 조회
+    k._json = lambda data: {"OutBlock_1": []}
+    with pytest.raises(ValueError):
+        k.get_market_ohlcv_by_ticker("20261225", "KOSPI")
 
 
-def test_default_skips_login_and_clears_saved_credentials(monkeypatch):
-    import argparse
-    import scan
-    posts = []
-    _fake_krx(monkeypatch, "CD003", "x", posts)
-    monkeypatch.setenv("KRX_ID", "a")
-    monkeypatch.setenv("KRX_PW", "b")
-    scan.ensure_krx_login(argparse.Namespace(login=False))
-    assert not posts and "KRX_ID" not in os.environ and "KRX_PW" not in os.environ
+def test_krx_direct_index_history_and_sector_and_columns():
+    k = _krx_direct()
+    idx = k.get_index_ohlcv_by_date("20261201", "20261210", "1001")
+    assert "종가" in idx.columns and len(idx) == 8
+    h = k.get_market_ohlcv_by_date("20261201", "20261210", "000001")
+    assert {"시가", "종가", "거래량"} <= set(h.columns)
+    sec = k.get_market_sector_classifications("20261228", "KOSDAQ")
+    assert sec.loc["000001", "업종명"] == "화학"

@@ -1,6 +1,6 @@
 # 주도주 스캐너 (거래대금 상위순)
 
-KRX 데이터(pykrx)로 코스피·코스닥 거래대금 상위 종목을 가져와 3가지 정량 조건을 자동 검사합니다.
+KRX 통계 데이터로 코스피·코스닥 거래대금 상위 종목을 가져와 3가지 정량 조건을 자동 검사합니다.
 
 | 조건 | 기준 |
 |---|---|
@@ -9,10 +9,7 @@ KRX 데이터(pykrx)로 코스피·코스닥 거래대금 상위 종목을 가�
 | ③ 탄력성 | 당일 고가 등락률 ≥ 10% 또는 최근 20일 내 (거래량 ≥ 직전 20일 평균×3 & 상승률 ≥ 10% 양봉) |
 
 ## Windows 에서 더블클릭으로 실행
-(`setup_krx_env.bat` 는 `--login` 을 쓸 때만 필요합니다. 기본 실행에는 필요 없습니다.)
-1. `setup_krx_env.bat` 실행 (최초 1회): KRX 아이디/비밀번호를 입력하면 사용자 환경변수 `KRX_ID`, `KRX_PW` 로 저장됩니다.
-2. `run_scan.bat` 실행: `C:\myinvestapp\leader_scanner` 로 이동해 `python scan.py` 를 실행합니다. 옵션도 그대로 붙일 수 있습니다. 예: `run_scan.bat --date 2026-10-16`, `run_scan.bat --build-themes`
-- 환경변수는 평문으로 사용자 계정에 저장됩니다. 공용 PC 에서는 쓰지 마세요. 지우려면 PowerShell 에서 `[Environment]::SetEnvironmentVariable('KRX_PW',$null,'User')` (KRX_ID 도 동일).
+`run_scan.bat` 을 실행하면 `C:\myinvestapp\leader_scanner` 로 이동해 `python scan.py` 를 실행합니다. 옵션도 그대로 붙일 수 있습니다. 예: `run_scan.bat --date 2026-12-28`, `run_scan.bat --build-themes`
 
 ## 테마 JSON 만들기
 `python scan.py --build-themes` (또는 `--build-themes 200 --date 2026-10-14`): 그날 거래대금 상위 200종목을 업종/테마별로 묶어 `themes_top200_날짜.json` 과 순위 CSV 로 저장합니다. 마음에 드는 그룹을 `themes.json` 에 옮겨 쓰면 분석에 반영됩니다. 업종은 KRX 분류라 "2차전지", "AI 전력" 같은 시장 테마는 직접 `themes.json` 에 적어야 합니다.
@@ -23,17 +20,13 @@ KRX 데이터(pykrx)로 코스피·코스닥 거래대금 상위 종목을 가�
 - **장대양봉 기준 자동 조정:** 3조건 충족 종목이 `--min-hits`(기본 3)보다 적으면 거래량 3배/10% → 2배/7% → 1.5배/5% 순으로 완화하고, 어떤 기준이 쓰였는지 화면에 표시합니다. 고정하려면 `--no-auto --vol-mult 3 --body-pct 10`.
 - 단계별 통과 종목 수(②, ③, 3조건)도 같이 출력되어 어느 조건이 병목인지 알 수 있습니다.
 
-## KRX 로그인 (이제 필요 없음)
-KRX 가 2026-12-25 부터 통계 조회의 회원가입·로그인을 없앴습니다(웹에서 보이는 "구매" 화면은 유료 데이터 상품용이며 이 프로그램과 무관). 그래서 기본은 **로그인 없이** 조회합니다. 로그인이 꼭 필요한 경우에만 `--login` 으로 실행하세요. 이때 아래 방법을 씁니다. 사이트가 바뀌어 `pip install -U pykrx` 로 최신 버전을 쓰는 것이 좋습니다.
-최신 pykrx(1.2 이상)는 KRX 로그인이 필요합니다.
-1. https://data.krx.co.kr 에서 무료 회원가입 (이미 있으면 그 계정 사용)
-2. 실행하면 아이디/비밀번호를 물어봅니다 (비밀번호는 저장되지 않음). 매번 입력이 번거로우면 환경변수로 설정:
-   - Windows(cmd): `set KRX_ID=아이디` / `set KRX_PW=비밀번호`
-   - PowerShell: `$env:KRX_ID="아이디"; $env:KRX_PW="비밀번호"`
+## 데이터 출처
+KRX 통계(data.krx.co.kr)를 **로그인 없이** 직접 조회합니다(2026-12-25 부터 KRX 가 로그인을 없앰). 조회 함수는 FinanceDataReader(0.9.210 이상)의 것을 쓰므로 `pip install -U finance-datareader` 로 최신으로 유지하세요. pykrx 는 쓰지 않습니다.
+KRX 는 자동화된 대량 조회를 감지하면 IP 를 하루 동안 막습니다. 이 프로그램은 조회 횟수를 줄여 두었지만(지수 2 + 전종목 시세 2 + 업종 2 + 후보 종목 이력 종목당 1), 테스트로 연달아 여러 번 돌리지 마세요.
 
 ## 실행 (본인 PC)
 ```
-pip install -r requirements.txt
+pip install -r requirements.txt   # finance-datareader, pandas
 python scan.py                      # 날짜를 물어봄 (엔터 = 오늘). 3조건 모두 충족 종목 출력
 python scan.py --date 2026-10-14    # 그날 데이터 기준으로 분석 (휴장일이면 직전 거래일)
 python scan.py --all                # 거래대금 상위 전체와 조건별 충족 여부
@@ -44,8 +37,6 @@ python scan.py --min-value 1000 --days 3 --top 50
 
 ## 주의
 - 장 마감 후(오후 4시 이후) 실행하세요. 장중에는 당일 데이터가 비어 있을 수 있습니다.
-- 섹터/테마 분류(대장주 판단)는 포함하지 않았습니다. 상위 종목을 보고 직접 묶어서 보세요.
-- pykrx는 KRX 사이트 변경에 영향을 받습니다. 오류가 나면 `pip install -U pykrx` 후 재시도하세요.
 - 투자 판단과 손익의 책임은 본인에게 있습니다.
 
 ## 테스트
