@@ -1,3 +1,5 @@
+import os
+
 import pandas as pd
 from scan import classify_day, evaluate, normalize_date, recent_surge_candle
 
@@ -130,7 +132,7 @@ def test_run_end_to_end_with_fake_krx(monkeypatch):
     import argparse
     import scan
     monkeypatch.setattr(scan, "_stock", lambda: _FakeStock())
-    monkeypatch.setattr(scan, "ensure_krx_login", lambda: None)
+    monkeypatch.setattr(scan, "ensure_krx_login", lambda *a: None)
     args = argparse.Namespace(date="20261014", days=5, min_value=500, top=30, surge_days=20,
                               vol_mult=3.0, body_pct=10.0, auto=True, min_hits=1)
     df = scan.run(args)
@@ -245,5 +247,17 @@ def test_ensure_krx_login_exits_on_failure(monkeypatch):
     _fake_krx(monkeypatch, "CD003", "x")
     monkeypatch.setenv("KRX_ID", "a")
     monkeypatch.setenv("KRX_PW", "b")
+    import argparse
     with pytest.raises(SystemExit):
-        scan.ensure_krx_login()
+        scan.ensure_krx_login(argparse.Namespace(login=True))
+
+
+def test_default_skips_login_and_clears_saved_credentials(monkeypatch):
+    import argparse
+    import scan
+    posts = []
+    _fake_krx(monkeypatch, "CD003", "x", posts)
+    monkeypatch.setenv("KRX_ID", "a")
+    monkeypatch.setenv("KRX_PW", "b")
+    scan.ensure_krx_login(argparse.Namespace(login=False))
+    assert not posts and "KRX_ID" not in os.environ and "KRX_PW" not in os.environ

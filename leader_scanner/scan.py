@@ -254,14 +254,20 @@ def krx_login(login_id: str, login_pw: str) -> bool:
     return False
 
 
-def ensure_krx_login():
-    """KRX 로그인(data.krx.co.kr 무료 계정). 환경변수 KRX_ID/KRX_PW, 없으면 직접 입력.
+def ensure_krx_login(args=None):
+    """KRX 는 2026-12-25 부터 통계 조회에 로그인이 필요 없다. 기본은 로그인 없이 조회.
 
-    실패하면 프로그램을 종료한다 (반복 시도로 계정이 잠기는 것을 막기 위해).
+    pykrx 는 환경변수(KRX_ID/KRX_PW)가 있으면 데이터를 요청할 때마다 로그인을 시도하므로,
+    로그인을 쓰지 않을 때는 이 프로세스에서 환경변수를 지운다(저장된 값 자체는 그대로).
+    구버전 KRX 사이트 등에서 로그인이 필요하면 --login 으로 실행.
     """
+    if not getattr(args, "login", False):
+        os.environ.pop("KRX_ID", None)
+        os.environ.pop("KRX_PW", None)
+        return
     login_id, login_pw = os.getenv("KRX_ID"), os.getenv("KRX_PW")
     if not (login_id and login_pw):
-        print("KRX 로그인이 필요합니다 (data.krx.co.kr 무료 회원가입 계정).")
+        print("KRX 로그인이 필요합니다 (data.krx.co.kr 계정).")
         if not sys.stdin.isatty():
             sys.exit("환경변수 KRX_ID, KRX_PW 를 설정하세요.")
         login_id = input("KRX 아이디: ").strip()
@@ -286,7 +292,7 @@ def fetch_sectors(stock, base: str) -> pd.Series:
 def export_themes(args):
     """거래대금 상위 N종목(코스피+코스닥)을 업종/테마로 묶어 JSON 파일로 저장."""
     stock = _stock()
-    ensure_krx_login()
+    ensure_krx_login(args)
     days = trading_days(stock, args.date, 5)
     base = days[-1]
     parts = []
@@ -324,7 +330,7 @@ def trading_days(stock, end: str, n: int) -> list:
 
 def run(args) -> pd.DataFrame:
     stock = _stock()
-    ensure_krx_login()
+    ensure_krx_login(args)
     end = args.date
     days = trading_days(stock, end, args.days + 25)
     if len(days) < args.days + 1:
@@ -399,15 +405,11 @@ def main():
     p.add_argument("--min-hits", type=int, default=3, help="3조건 충족 종목이 이보다 적으면 기준을 단계적으로 완화")
     p.add_argument("--build-themes", type=int, nargs="?", const=200, metavar="N",
                    help="분석 대신 거래대금 상위 N(기본 200)종목을 업종/테마로 묶어 JSON 으로 저장")
-    p.add_argument("--check-login", action="store_true", help="KRX 로그인만 한 번 시험하고 종료")
+    p.add_argument("--login", action="store_true",
+                   help="KRX 로그인 후 조회 (2026-12-25 이후 통계는 로그인 불필요라 기본은 로그인 안 함)")
     p.add_argument("--all", action="store_true", help="3조건 모두 충족하지 않는 종목도 출력")
     p.add_argument("--out", help="CSV 저장 경로 (기본: leaders_YYYYMMDD.csv)")
     args = p.parse_args()
-
-    if args.check_login:
-        _stock()
-        ensure_krx_login()
-        return
 
     if not args.date:
         default = datetime.now().strftime("%Y%m%d")
@@ -417,11 +419,16 @@ def main():
     except ValueError:
         sys.exit("날짜 형식이 올바르지 않습니다. 예: 20261014 또는 2026-10-14")
 
-    if args.build_themes:
-        export_themes(args)
-        return
-
-    df = run(args)
+    try:
+        if args.build_themes:
+            export_themes(args)
+            return
+        df = run(args)
+    except (ValueError, KeyError) as e:     # KRX 가 JSON 대신 안내/차단 페이지를 돌려준 경우 등
+        sys.exit(f"""\nKRX 데이터를 가져오지 못했습니다: {type(e).__name__}: {e}
+- pykrx 를 최신으로 올린 뒤 다시 시도하세요:  pip install -U pykrx
+- 짧은 시간에 많이 조회하면 KRX 가 IP 를 하루 동안 막을 수 있습니다. 하루 뒤 다시 해 보세요.
+- 계속 안 되면 이 오류 메시지를 알려 주세요.""")
     df["대장"] = df["대장"].map({True: "★", False: ""})
     cols = ["그룹", "대장", "시장", "종목명", "종가", "등락률", "거래대금(억)", "고가변동률",
             "Nd수익률", "상대강도", "최근장대양봉", "당일유형", "충족수"]
