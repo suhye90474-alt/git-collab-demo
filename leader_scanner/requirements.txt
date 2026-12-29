@@ -1,2 +1,4 @@
 finance-datareader>=0.9.210
 pandas>=2.0
+streamlit>=1.50
+plotly>=5.20
